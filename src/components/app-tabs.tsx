@@ -1,9 +1,9 @@
 import { Colors } from '@/constants/theme';
+import { useAppTheme } from '@/components/app-theme';
 import { NativeTabs } from 'expo-router/unstable-native-tabs';
-import { useColorScheme } from 'react-native';
 
 export default function AppTabs() {
-  const scheme = useColorScheme() || "light";
+  const { colorScheme: scheme } = useAppTheme();
   const colors = Colors[scheme];
 
   return (
@@ -19,6 +19,11 @@ export default function AppTabs() {
       <NativeTabs.Trigger name="wardrobe">
         <NativeTabs.Trigger.Label>Wardrobe</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf="house.fill" md="checkroom" />
+      </NativeTabs.Trigger>
+
+      <NativeTabs.Trigger name="profile">
+        <NativeTabs.Trigger.Label>Profile</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon sf="person.crop.circle.fill" md="person" />
       </NativeTabs.Trigger>
     </NativeTabs>
   );

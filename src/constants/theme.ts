@@ -24,6 +24,45 @@ export const Colors = {
   },
 } as const;
 
+export const AppColors = {
+  light: {
+    background: '#F7F5F0',
+    surface: '#FFFFFF',
+    panel: '#E9E7DA',
+    primary: '#59634B',
+    primaryDark: '#343A2D',
+    text: '#292B26',
+    secondary: '#77776D',
+    border: '#E6E2D9',
+    selected: '#DDE0D2',
+    chip: '#F8F7F1',
+    wardrobe: '#EAE8DE',
+    iconSurface: '#E9E9DC',
+    accent: '#788269',
+    accentSoft: '#E8EADF',
+    onPrimary: '#FFFFFF',
+    error: '#A0443F',
+  },
+  dark: {
+    background: '#151713',
+    surface: '#252821',
+    panel: '#292D24',
+    primary: '#C3D0AE',
+    primaryDark: '#D5DFC8',
+    text: '#F1F2EC',
+    secondary: '#B1B4A8',
+    border: '#3D4238',
+    selected: '#414A38',
+    chip: '#34382F',
+    wardrobe: '#292D24',
+    iconSurface: '#353B2E',
+    accent: '#C3D0AE',
+    accentSoft: '#353B2E',
+    onPrimary: '#20251B',
+    error: '#F09A91',
+  },
+} as const;
+
 export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
 
 export const Fonts = Platform.select({

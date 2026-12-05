@@ -1,8 +1,8 @@
 import { AntDesign, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
@@ -16,6 +16,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ROUTES } from '@/constants/routes';
+import { getProfile, type ProfileUser } from '@/services/profile';
+import { getWardrobeItemsMeta, type WardrobeItemsMeta } from '@/services/wardrobeItems';
+import * as Location from 'expo-location';
+
+let recommendationRequestSequence = 0;
 
 const C = {
   background: '#F7F5F0',
@@ -41,33 +46,145 @@ const OCCASIONS = [
 }[];
 
 type Occasion = (typeof OCCASIONS)[number]['id'];
+const STYLES = ['Smart casual', 'Casual', 'Formal'] as const;
 
-export type HomeScreenProps = {
-  onRecommendationRequest: (
-    request: RecommendationRequest,
-  ) => void | Promise<void>;
-};
+function toIsoWithLocalOffset(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const offsetHours = Math.floor(Math.abs(offsetMinutes) / 60);
+  const offsetRemainder = Math.abs(offsetMinutes) % 60;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    + `T${pad(date.getHours())}:${pad(date.getMinutes())}:00`
+    + `${sign}${pad(offsetHours)}:${pad(offsetRemainder)}`;
+}
 
-// Counts currently reflect the sample items in the Wardrobe screen.
-const WARDROBE_COUNTS = [
-  { label: 'Clothing', count: 2, icon: 'tshirt-crew' },
-  { label: 'Footwear', count: 1, icon: 'shoe-sneaker' },
-  { label: 'Perfumes', count: 1, icon: 'bottle-tonic' },
+const WARDROBE_CATEGORY_MAP = [
+  { key: 'shirt', label: 'Shirt', icon: 'tshirt-crew' },
+  { key: 'tshirt', label: 'T-shirt', icon: 'tshirt-crew' },
+  { key: 'pant', label: 'Pant', icon: 'human-male' },
+  { key: 'shoes', label: 'Shoes', icon: 'shoe-sneaker' },
+  { key: 'sandals', label: 'Sandals', icon: 'shoe-ballet' },
+  { key: 'perfume', label: 'Perfume', icon: 'bottle-tonic' },
 ] as const satisfies readonly {
+  key: keyof WardrobeItemsMeta;
   label: string;
-  count: number;
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
 }[];
 
-export function HomeScreenContent({ onRecommendationRequest }: HomeScreenProps) {
+export function HomeScreenContent() {
   const router = useRouter();
+  const [pickerSeed] = useState(() => new Date(Date.now() + 60 * 60 * 1000));
   const [occasion, setOccasion] = useState<Occasion | null>(null);
   const [customOccasion, setCustomOccasion] = useState('');
   const [details, setDetails] = useState('');
+  const [style, setStyle] = useState<(typeof STYLES)[number]>('Smart casual');
+  const [plannedFor, setPlannedFor] = useState<Date | null>(null);
+  const [iosPickerMode, setIosPickerMode] = useState<'date' | 'time' | null>(null);
+  const [profile, setProfile] = useState<ProfileUser | null>(null);
+  const [locationPermissionGranted, setLocationPermissionGranted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [wardrobeMeta, setWardrobeMeta] = useState<WardrobeItemsMeta | null>(null);
+  const [profileName, setProfileName] = useState('');
 
-  async function requestRecommendation() {
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void Location.getForegroundPermissionsAsync()
+      .then((permission) => {
+        if (active) setLocationPermissionGranted(permission.granted);
+      })
+      .catch(() => {
+        if (active) setLocationPermissionGranted(false);
+      });
+    void getProfile()
+      .then((profile) => {
+        if (active) {
+          setProfileName(profile.name.trim());
+          setProfile(profile);
+        }
+      })
+      .catch(() => {
+        if (active) setProfileName('');
+      });
+    void getWardrobeItemsMeta()
+      .then((result) => {
+        if (active) setWardrobeMeta(result);
+      })
+      .catch(() => {
+        if (active) setWardrobeMeta(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []));
+
+  function requestLocationPermission() {
+    Alert.alert(
+      'Use your current location?',
+      'Wearwise can use your location to tailor outfit suggestions to local weather when available. Your device location is used only for this recommendation and is not saved as your preferred location.',
+      [
+        { text: 'Not now', style: 'cancel' },
+        {
+          text: 'Continue',
+          onPress: () => {
+            void Location.requestForegroundPermissionsAsync().then((permission) => {
+              setLocationPermissionGranted(permission.granted);
+              if (!permission.granted) {
+                setError('Location is optional. Your saved location will be used if available.');
+              } else {
+                setError(null);
+              }
+            }).catch(() => {
+              setLocationPermissionGranted(false);
+              setError('Could not access your location. Recommendations still work without it.');
+            });
+          },
+        },
+      ],
+    );
+  }
+
+  function choosePlannedDateTime() {
+    const initial = plannedFor ?? pickerSeed;
+    if (Platform.OS === 'ios') {
+      setIosPickerMode('date');
+      return;
+    }
+    if (Platform.OS !== 'android') {
+      setError('Date and time selection is available in the mobile app.');
+      return;
+    }
+    DateTimePickerAndroid.open({
+      value: initial,
+      mode: 'date',
+      minimumDate: new Date(),
+      onChange: (event, selectedDate) => {
+        if (event.type !== 'set' || !selectedDate) return;
+        const time = plannedFor ?? pickerSeed;
+        const next = new Date(selectedDate);
+        next.setHours(time.getHours(), time.getMinutes(), 0, 0);
+        if (next.getTime() <= Date.now()) next.setTime(Date.now() + 60 * 60 * 1000);
+        DateTimePickerAndroid.open({
+          value: next,
+          mode: 'time',
+          onChange: (timeEvent, selectedTime) => {
+            if (timeEvent.type !== 'set' || !selectedTime) return;
+            const combined = new Date(next);
+            combined.setHours(selectedTime.getHours(), selectedTime.getMinutes(), 0, 0);
+            if (combined.getTime() <= Date.now()) {
+              setError('Choose a future date and time.');
+              return;
+            }
+            setPlannedFor(combined);
+            setIosPickerMode(null);
+            setError(null);
+          },
+        });
+      },
+    });
+  }
+
+  function requestRecommendation() {
     const selectedOccasion =
       occasion === 'custom' ? customOccasion.trim() : OCCASIONS.find((item) => item.id === occasion)?.label;
 
@@ -77,18 +194,28 @@ export function HomeScreenContent({ onRecommendationRequest }: HomeScreenProps) 
     }
 
     setError(null);
-    setIsSubmitting(true);
-    try {
-      await onRecommendationRequest({
-        occasion: selectedOccasion,
-        details: details.trim(),
-      });
-    } catch(error) {
-      console.log(error)
-      Alert.alert('Could not get a recommendation', 'Please try again.');
-    } finally {
-      setIsSubmitting(false);
-    }
+    const requestId = `${Date.now()}-${++recommendationRequestSequence}`;
+    router.push({
+      pathname: ROUTES.OUTFIT_RECOMMENDATION_CONVERSATION,
+      params: {
+        request: JSON.stringify({
+          occasion: selectedOccasion,
+          details: details.trim(),
+          style,
+          ...(plannedFor ? { planned_for: toIsoWithLocalOffset(plannedFor) } : {}),
+          location: profile?.preferred_location_name
+            && profile.preferred_latitude !== null
+            && profile.preferred_longitude !== null
+            ? {
+                name: profile.preferred_location_name,
+                latitude: profile.preferred_latitude,
+                longitude: profile.preferred_longitude,
+              }
+            : null,
+        }),
+        requestId,
+      },
+    });
   }
 
   return (
@@ -103,7 +230,9 @@ export function HomeScreenContent({ onRecommendationRequest }: HomeScreenProps) 
           <View style={styles.greeting}>
             <View style={styles.greetingText}>
               <Text style={styles.eyebrow}>YOUR PERSONAL ASSISTANT</Text>
-              <Text style={styles.title}>Good morning.</Text>
+              <Text numberOfLines={1} style={styles.title}>
+                Good morning{profileName ? <Text style={styles.profileName}>, {profileName}</Text> : null}.
+              </Text>
               <Text style={styles.subtitle}>Let’s make today a little easier.</Text>
             </View>
             <View style={styles.sunIcon}>
@@ -115,6 +244,20 @@ export function HomeScreenContent({ onRecommendationRequest }: HomeScreenProps) 
             <Text style={styles.cardEyebrow}>YOUR AI STYLIST</Text>
             <Text style={styles.cardTitle}>What are you dressing for?</Text>
             <Text style={styles.cardSubtitle}>I’ll put together a look using what you already own.</Text>
+
+            <Text style={styles.fieldLabel}>Preferred style</Text>
+            <View style={styles.styleRow}>
+              {STYLES.map((item) => (
+                <Pressable
+                  key={item}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: style === item }}
+                  onPress={() => setStyle(item)}
+                  style={[styles.styleOption, style === item && styles.styleSelected]}>
+                  <Text style={[styles.styleText, style === item && styles.styleSelectedText]}>{item}</Text>
+                </Pressable>
+              ))}
+            </View>
 
             <View style={styles.occasionGrid}>
               {OCCASIONS.map((item) => {
@@ -166,21 +309,86 @@ export function HomeScreenContent({ onRecommendationRequest }: HomeScreenProps) 
               style={styles.detailsInput}
             />
 
+            <Text style={styles.fieldLabel}>Plan ahead (optional)</Text>
+            <View style={styles.optionalRow}>
+              <Pressable onPress={choosePlannedDateTime} style={styles.optionalButton}>
+                <AntDesign name="calendar" size={15} color={C.primary} />
+                <Text style={styles.optionalButtonText}>
+                  {plannedFor
+                    ? plannedFor.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+                    : 'Choose date and time'}
+                </Text>
+              </Pressable>
+              {plannedFor ? (
+                <Pressable
+                  accessibilityLabel="Clear planned date and time"
+                  onPress={() => setPlannedFor(null)}
+                  hitSlop={8}>
+                  <AntDesign name="close-circle" size={18} color={C.secondary} />
+                </Pressable>
+              ) : null}
+            </View>
+            {Platform.OS === 'ios' && iosPickerMode ? (
+              <View style={styles.iosPickerCard}>
+                <DateTimePicker
+                  value={plannedFor ?? pickerSeed}
+                  mode={iosPickerMode}
+                  display="spinner"
+                  minimumDate={iosPickerMode === 'date' ? pickerSeed : undefined}
+                  onChange={(_event, selected) => {
+                    if (!selected) return;
+                    if (iosPickerMode === 'date') {
+                      const candidate = new Date(selected);
+                      const existingTime = plannedFor ?? new Date(Date.now() + 60 * 60 * 1000);
+                      candidate.setHours(existingTime.getHours(), existingTime.getMinutes(), 0, 0);
+                      setPlannedFor(candidate);
+                      setIosPickerMode('time');
+                      return;
+                    }
+                    const combined = new Date(selected);
+                    if (combined.getTime() <= Date.now()) {
+                      setError('Choose a future date and time.');
+                      return;
+                    }
+                    setPlannedFor(combined);
+                    setIosPickerMode(null);
+                    setError(null);
+                  }}
+                />
+                <Pressable onPress={() => setIosPickerMode(null)} style={styles.pickerDoneButton}>
+                  <Text style={styles.locationButtonText}>Done</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            <View style={styles.locationRow}>
+              <View style={styles.locationCopy}>
+                <Text style={styles.fieldLabel}>Location</Text>
+                <Text style={styles.locationHint}>
+                  {profile?.preferred_location_name
+                    ? `Saved: ${profile.preferred_location_name}`
+                    : 'Use current location for local context, or continue without it.'}
+                </Text>
+              </View>
+              <Pressable
+                onPress={requestLocationPermission}
+                disabled={locationPermissionGranted}
+                style={[styles.locationButton, locationPermissionGranted && styles.locationEnabled]}>
+                <MaterialCommunityIcons name="crosshairs-gps" size={16} color={C.primary} />
+                <Text style={styles.locationButtonText}>
+                  {locationPermissionGranted ? 'Enabled' : 'Use current'}
+                </Text>
+              </Pressable>
+            </View>
+
             {error ? <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text> : null}
 
             <Pressable
               accessibilityRole="button"
               onPress={requestRecommendation}
-              disabled={isSubmitting}
-              style={({ pressed }) => [styles.recommendButton, pressed && styles.pressed, isSubmitting && styles.disabled]}>
-              {isSubmitting ? (
-                <ActivityIndicator color={C.surface} />
-              ) : (
-                <>
-                  <AntDesign name="star" size={16} color={C.surface} />
-                  <Text style={styles.recommendButtonText}>Get my recommendation</Text>
-                </>
-              )}
+              style={({ pressed }) => [styles.recommendButton, pressed && styles.pressed]}>
+              <AntDesign name="star" size={16} color={C.surface} />
+              <Text style={styles.recommendButtonText}>Get my recommendation</Text>
             </Pressable>
           </View>
 
@@ -195,9 +403,9 @@ export function HomeScreenContent({ onRecommendationRequest }: HomeScreenProps) 
               </Pressable>
             </View>
             <View style={styles.countRow}>
-              {WARDROBE_COUNTS.map((item) => (
-                <View key={item.label} style={styles.countItem}>
-                  <Text style={styles.count}>{item.count}</Text>
+              {WARDROBE_CATEGORY_MAP.map((item) => (
+                <View key={item.key} style={styles.countItem}>
+                  <Text style={styles.count}>{wardrobeMeta?.[item.key] ?? '—'}</Text>
                   <View style={styles.countLabelRow}>
                     <MaterialCommunityIcons name={item.icon} size={13} color={C.primary} />
                     <Text style={styles.countLabel}>{item.label}</Text>
@@ -212,36 +420,8 @@ export function HomeScreenContent({ onRecommendationRequest }: HomeScreenProps) 
   );
 }
 
-import {
-  getOutfitRecommendations,
-  type RecommendationRequest,
-} from '@/services/outfitRecommendations';
-
 export default function HomeScreen() {
-  async function handleRecommendationRequest(
-    request: RecommendationRequest,
-  ) {
-    const recommendations = await getOutfitRecommendations(request);
-
-    if (recommendations.length === 0) {
-      Alert.alert(
-        'No outfit found',
-        'Try adding more clothing items to your wardrobe.',
-      );
-      return;
-    }
-
-    Alert.alert(
-      recommendations[0].title,
-      recommendations[0].reason,
-    );
-  }
-
-  return (
-    <HomeScreenContent
-      onRecommendationRequest={handleRecommendationRequest}
-    />
-  );
+  return <HomeScreenContent />;
 }
 
 const styles = StyleSheet.create({
@@ -265,6 +445,7 @@ const styles = StyleSheet.create({
   greetingText: { flex: 1 },
   eyebrow: { color: C.secondary, fontSize: 11, letterSpacing: 0.7, marginBottom: 8 },
   title: { color: C.text, fontSize: 25, fontWeight: '700', letterSpacing: -0.4 },
+  profileName: { fontWeight: '400' },
   subtitle: { color: C.secondary, fontSize: 14, marginTop: 5 },
   sunIcon: {
     width: 44,
@@ -283,6 +464,28 @@ const styles = StyleSheet.create({
   cardEyebrow: { color: C.primary, fontSize: 11, letterSpacing: 0.55, marginBottom: 9 },
   cardTitle: { color: C.text, fontSize: 19, fontWeight: '700' },
   cardSubtitle: { color: C.secondary, fontSize: 13, lineHeight: 19, marginTop: 5, marginBottom: 14 },
+  fieldLabel: { color: C.text, fontSize: 12, fontWeight: '600', marginTop: 12, marginBottom: 7 },
+  styleRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 7,
+    marginBottom: 12,
+  },
+  styleOption: {
+    flex: 1,
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.surface,
+  },
+  styleSelected: { borderColor: C.primary, backgroundColor: C.selected },
+  styleText: { color: C.secondary, fontSize: 12 },
+  styleSelectedText: { color: C.primaryDark, fontWeight: '600' },
   occasionGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   occasionOption: {
     width: '48%',
@@ -320,6 +523,34 @@ const styles = StyleSheet.create({
     backgroundColor: C.surface,
     fontSize: 13,
   },
+  optionalRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  iosPickerCard: { marginTop: 8, padding: 10, borderRadius: 12, backgroundColor: C.surface },
+  pickerDoneButton: { alignSelf: 'flex-end', paddingHorizontal: 12, paddingVertical: 8 },
+  optionalButton: {
+    minHeight: 42,
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: C.surface,
+  },
+  optionalButtonText: { color: C.text, fontSize: 13, flexShrink: 1 },
+  locationRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
+  locationCopy: { flex: 1 },
+  locationHint: { color: C.secondary, fontSize: 11, lineHeight: 16 },
+  locationButton: {
+    minHeight: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: C.surface,
+  },
+  locationButtonText: { color: C.primary, fontSize: 12, fontWeight: '600' },
+  locationEnabled: { opacity: 0.65 },
   errorText: { color: '#A0443F', fontSize: 12, marginTop: 8 },
   recommendButton: {
     minHeight: 51,
@@ -336,8 +567,14 @@ const styles = StyleSheet.create({
   wardrobeHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   wardrobeTitle: { color: C.text, fontSize: 16, fontWeight: '700' },
   viewLink: { color: C.primary, fontSize: 13, fontWeight: '500' },
-  countRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 17 },
-  countItem: { flex: 1, alignItems: 'center' },
+  countRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 16,
+    marginTop: 17,
+  },
+  countItem: { width: '33.333%', alignItems: 'center' },
   count: { color: C.primaryDark, fontSize: 23, fontWeight: '700' },
   countLabelRow: {
     flexDirection: 'row',
@@ -348,5 +585,4 @@ const styles = StyleSheet.create({
   },
   countLabel: { color: C.secondary, fontSize: 12 },
   pressed: { opacity: 0.82 },
-  disabled: { opacity: 0.65 },
 });

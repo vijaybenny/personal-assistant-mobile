@@ -1,6 +1,7 @@
 import { AntDesign } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -9,11 +10,15 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { useAppTheme } from '@/components/app-theme';
+import { AppColors } from '@/constants/theme';
 import { globalStyles } from '@/styles/theme';
+import { createWardrobeItem } from '@/services/wardrobeItems';
 
 export const ITEM_TYPES = [
   'Shirt',
@@ -27,6 +32,7 @@ export const ITEM_TYPES = [
 export type ItemType = (typeof ITEM_TYPES)[number];
 
 export type AddItemSubmission = {
+  name: string;
   category: ItemType;
   imageUri: string | null;
 };
@@ -35,19 +41,11 @@ type AddItemFormProps = {
   onSubmit: (item: AddItemSubmission) => void | Promise<void>;
 };
 
-const C = {
-  background: '#F7F5F0',
-  surface: '#FFFFFF',
-  primary: '#343A2D',
-  accent: '#788269',
-  accentSoft: '#E8EADF',
-  text: '#292B26',
-  secondary: '#77776D',
-  border: '#E6E2D9',
-  error: '#A0443F',
-};
-
 export function AddItemForm({ onSubmit }: AddItemFormProps) {
+  const { colorScheme } = useAppTheme();
+  const C = AppColors[colorScheme];
+  const styles = useMemo(() => createStyles(C), [C]);
+  const [name, setName] = useState('');
   const [category, setCategory] = useState<ItemType | null>(null);
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +72,10 @@ export function AddItemForm({ onSubmit }: AddItemFormProps) {
   }
 
   async function submit() {
+    if (!name.trim()) {
+      setError('Enter a name for this item.');
+      return;
+    }
     if (!category) {
       setError('Choose an item category to continue.');
       return;
@@ -82,22 +84,39 @@ export function AddItemForm({ onSubmit }: AddItemFormProps) {
     setError(null);
     setIsSubmitting(true);
     try {
-      await onSubmit({ category, imageUri });
-    } catch {
-      Alert.alert('Could not submit item', 'Please try again.');
+      await onSubmit({ name: name.trim(), category, imageUri });
+    } catch (submitError) {
+      Alert.alert(
+        'Could not add item',
+        submitError instanceof Error ? submitError.message : 'Please try again.',
+      );
     } finally {
       setIsSubmitting(false);
     }
   }
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: C.background }]}>
       <ScrollView
-        style={globalStyles.container}
+        style={[globalStyles.container, { backgroundColor: C.background }]}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Add item</Text>
         <Text style={styles.subtitle}>Add a piece to your wardrobe.</Text>
+
+        <Text style={styles.label}>Name</Text>
+        <TextInput
+          accessibilityLabel="Item name"
+          value={name}
+          onChangeText={(value) => {
+            setName(value);
+            setError(null);
+          }}
+          placeholder="e.g. Light blue oxford shirt"
+          placeholderTextColor={C.secondary}
+          returnKeyType="done"
+          style={styles.nameInput}
+        />
 
         <Text style={styles.label}>Category</Text>
         <View style={styles.options} accessibilityRole="radiogroup">
@@ -157,7 +176,7 @@ export function AddItemForm({ onSubmit }: AddItemFormProps) {
           onPress={submit}
           style={({ pressed }) => [styles.submitButton, pressed && styles.pressed, isSubmitting && styles.disabled]}>
           {isSubmitting ? (
-            <ActivityIndicator color={C.surface} />
+            <ActivityIndicator color={C.onPrimary} />
           ) : (
             <Text style={styles.submitText}>Continue</Text>
           )}
@@ -168,15 +187,22 @@ export function AddItemForm({ onSubmit }: AddItemFormProps) {
 }
 
 export default function AddItem() {
+  const router = useRouter();
+
   async function handleSubmit(item: AddItemSubmission) {
-    // Replace this callback with the API request when the endpoint is ready.
-    Alert.alert('Item details ready', `${item.category} is ready to submit.`);
+    await createWardrobeItem({
+      name: item.name,
+      category: item.category.toLowerCase(),
+      imageUri: item.imageUri,
+    });
+    router.back();
   }
 
   return <AddItemForm onSubmit={handleSubmit} />;
 }
 
-const styles = StyleSheet.create({
+function createStyles(C: (typeof AppColors)[keyof typeof AppColors]) {
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: C.background,
@@ -203,6 +229,15 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginBottom: 12,
   },
+  nameInput: {
+    minHeight: 48,
+    marginBottom: 22,
+    paddingHorizontal: 13,
+    borderRadius: 11,
+    color: C.text,
+    backgroundColor: C.surface,
+    fontSize: 14,
+  },
   options: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -227,7 +262,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   optionTextSelected: {
-    color: C.surface,
+    color: C.onPrimary,
   },
   errorText: {
     color: C.error,
@@ -249,7 +284,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderWidth: 1,
     borderStyle: 'dashed',
-    borderColor: '#C9C7BC',
+    borderColor: C.border,
     borderRadius: 18,
     backgroundColor: C.surface,
   },
@@ -303,7 +338,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.primary,
   },
   submitText: {
-    color: C.surface,
+    color: C.onPrimary,
     fontSize: 15,
     fontWeight: '600',
   },
@@ -313,4 +348,5 @@ const styles = StyleSheet.create({
   disabled: {
     opacity: 0.65,
   },
-});
+  });
+}
